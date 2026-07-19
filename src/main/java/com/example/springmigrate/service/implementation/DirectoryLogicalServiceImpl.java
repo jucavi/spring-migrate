@@ -23,34 +23,53 @@ public class DirectoryLogicalServiceImpl implements IDirectoryLogicalService {
     private final IDirectoryRepository repository;
 
     /**
-     * Returns a list af leafs created
+     * Returns a list af leafs created. A failure normalizing one directory is logged and skipped
+     * so it doesn't abort normalization of the rest.
      *
      * @return list of leafs created
      */
     @Override
     public List<DirectoryNodeDto> normalizeDirectoriesNames() {
 
-        List<DirectoryNodeDto> directories = null;
         List<DirectoryNodeDto> leafs = new ArrayList<>();
+        List<DirectoryNodeDto> directories;
 
         try {
             directories = repository.findAll();
+        } catch (IOException e) {
+            log.error("No se pudo obtener el listado de directorios desde la API para normalizar sus " +
+                    "nombres. Verifique la conectividad con el backend configurado. Detalle: {}", e.getMessage());
+            return leafs;
+        }
 
-            for (DirectoryNodeDto directory : directories) {
+        if (directories == null) {
+            log.error("La API devolvió una respuesta no exitosa al solicitar el listado de directorios " +
+                    "(GET /directories). Se omite la normalización de nombres compuestos.");
+            return leafs;
+        }
 
-                String name = directory.getName();
-                Path namePath = Paths.get(name);
+        for (DirectoryNodeDto directory : directories) {
 
-                // paths with name count > 1, means complex directory names
-                if (namePath.getNameCount() > 1) {
+            String name = directory.getName();
+            Path namePath = Paths.get(name);
+
+            // paths with name count > 1, means complex directory names
+            if (namePath.getNameCount() > 1) {
+                try {
                     // Do the magic here
                     // split directory name and create simple directories
                     leafs.add(createParentsAndRenameLeaf(directory));
+                } catch (IOException e) {
+                    log.error("No se pudo normalizar el directorio '{}' (id={}) con nombre compuesto. " +
+                            "Se omite y se continúa con el resto. Detalle: {}",
+                            name, directory.getId(), e.getMessage());
+                } catch (NullPointerException e) {
+                    log.error("El directorio '{}' (id={}) parece tener datos inconsistentes en el backend " +
+                            "(por ejemplo, un parentDirectoryId que ya no existe). Se omite su " +
+                            "normalización; revise el registro remoto antes de reintentar. Detalle: {}",
+                            name, directory.getId(), e.getMessage(), e);
                 }
             }
-
-        } catch (IOException e) {
-            log.error("I/O error reading directories");
         }
 
         // Must return a list of leafs directories nodes renamed
@@ -134,8 +153,6 @@ public class DirectoryLogicalServiceImpl implements IDirectoryLogicalService {
     @Override
     public DirectoryNodeDto findDirectoryByBasePath(String name, String basePath) throws IOException {
 
-        DirectoryNodeDto result = null;
-
         // create a filter
         ContentDirectoryNodeDto content = new ContentDirectoryNodeDto();
         content.setActive(true);
@@ -149,14 +166,21 @@ public class DirectoryLogicalServiceImpl implements IDirectoryLogicalService {
         // find directory node
         List<DirectoryNodeDto> results = repository.findAllDirectoriesByFilter(filter);
 
+        if (results == null) {
+            log.warn("La búsqueda de directorios por nombre '{}' no devolvió resultados válidos (posible " +
+                    "error HTTP no controlado en el backend).", name);
+            return null;
+        }
+
         for (DirectoryNodeDto dto : results) {
-            if (dto.getPathBase().equalsIgnoreCase(basePath)) {
-                result = dto;
-                break;
+            // basePath.equalsIgnoreCase(...) evita un NPE cuando dto.getPathBase() es null, algo
+            // válido para directorios "hoja" (ver #updateDirectory).
+            if (basePath.equalsIgnoreCase(dto.getPathBase())) {
+                return dto;
             }
         }
 
-        return result;
+        return null;
     }
 
 
@@ -198,7 +222,8 @@ public class DirectoryLogicalServiceImpl implements IDirectoryLogicalService {
      * Creates all parents, delete duplicated leaf node, and rename original node as leaf keeping all children references
      *
      * @param directory complex named directory
-     * @return leaf node with all children attached
+     * @return leaf node with all children attached, or the directory unchanged if the operation
+     * could not be completed (see logs)
      * @throws IOException if I/O error occurred
      */
     private DirectoryNodeDto createParentsAndRenameLeaf(DirectoryNodeDto directory) throws IOException {
@@ -206,8 +231,22 @@ public class DirectoryLogicalServiceImpl implements IDirectoryLogicalService {
         Path namePath = Paths.get(directory.getName());
         // create a parent
         DirectoryNodeDto rootParent = repository.findDirectoryById(directory.getParentDirectoryId());
+
+        if (rootParent == null) {
+            log.error("El directorio '{}' (id={}) referencia un directorio padre (parentDirectoryId={}) " +
+                    "que no existe en el backend. No es posible normalizar su nombre; revise la integridad " +
+                    "de los datos remotos.", directory.getName(), directory.getId(), directory.getParentDirectoryId());
+            return directory;
+        }
+
         // call with parent directory and only parents names
         DirectoryNodeDto lastParent = createFromRelativeRoute(rootParent, namePath.getParent(), 0);
+
+        if (lastParent == null) {
+            log.error("No fue posible crear o resolver la jerarquía de directorios padre para '{}' (id={}). " +
+                    "Se omite su normalización.", directory.getName(), directory.getId());
+            return directory;
+        }
 
         String leafName = Paths.get(directory.getName())
                 .getFileName()
@@ -239,7 +278,8 @@ public class DirectoryLogicalServiceImpl implements IDirectoryLogicalService {
 
 
     /**
-     * Returns a list of all children directories
+     * Returns a list of all children directories. Never returns {@code null}: an empty list is
+     * returned (and a warning logged) if the backend response could not be used.
      *
      * @param parentId parent identifier
      * @return children directories
@@ -256,7 +296,15 @@ public class DirectoryLogicalServiceImpl implements IDirectoryLogicalService {
         filter.setPage(0);
         filter.setSize(100000);
 
-        return repository.findAllDirectoriesByFilter(filter);
+        List<DirectoryNodeDto> children = repository.findAllDirectoriesByFilter(filter);
+
+        if (children == null) {
+            log.warn("No se pudo obtener el listado de subdirectorios del directorio con id '{}'. Se " +
+                    "asumirá que no tiene hijos.", parentId);
+            return new ArrayList<>();
+        }
+
+        return children;
     }
 
 
@@ -266,7 +314,7 @@ public class DirectoryLogicalServiceImpl implements IDirectoryLogicalService {
      * @param parent parent directory
      * @param path relative path
      * @param index index of subpath
-     * @return last directory created
+     * @return last directory created, or {@code null} if creation could not be completed (see logs)
      * @throws IOException if I/O error
      */
     private DirectoryNodeDto createFromRelativeRoute(DirectoryNodeDto parent, Path path, Integer index) throws IOException {
@@ -275,11 +323,16 @@ public class DirectoryLogicalServiceImpl implements IDirectoryLogicalService {
         String pathBase = Paths.get(parent.getPathBase(), parent.getName()).toString();
         DirectoryNodeDto result = createDirectory(parent, actualDirectoryName, pathBase);
 
+        if (result == null) {
+            log.error("No se pudo crear ni encontrar el directorio '{}' dentro de '{}'. Se interrumpe la " +
+                    "creación de la jerarquía de directorios padre en este punto.", actualDirectoryName, pathBase);
+            return null;
+        }
+
         if (index == path.getNameCount() - 1) {
             return result;
         }
 
-        assert result != null;
         return createFromRelativeRoute(result, path, ++index);
     }
 

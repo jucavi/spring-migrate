@@ -11,12 +11,19 @@
 
 	<groupId>com.example</groupId>
 	<artifactId>spring-migrate</artifactId>
-	<version>0.0.1-SNAPSHOT</version>
+	<version>0.0.2-SNAPSHOT</version>
 	<name>spring-migrate</name>
 	<description>Spring implementation of migrate maven project</description>
 
 	<properties>
-		<java.version>11</java.version>
+		<java.version>17</java.version>
+		<!-- spring-boot-starter-parent:3.1.11 pins Lombok 1.18.32, which does not
+		     support JDK 23+ and silently stops generating code (getters/setters/
+		     builders/log fields), causing confusing "cannot find symbol" compile
+		     errors. Override to a version with broad JDK support so the build
+		     works on any machine regardless of its default JDK (as long as it's
+		     Java 17+, which Spring Boot 3.1 requires anyway). -->
+		<lombok.version>1.18.46</lombok.version>
 	</properties>
 
 	<dependencies>
@@ -75,6 +82,25 @@
 
 	<build>
 		<plugins>
+			<plugin>
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-compiler-plugin</artifactId>
+				<configuration>
+					<!-- With this project's full dependency classpath, javac does not
+					     reliably fall back to scanning -classpath for annotation
+					     processors when -processorpath is omitted, so Lombok silently
+					     never runs and every generated getter/setter/builder/log field
+					     is reported as "cannot find symbol". Declaring it explicitly
+					     here fixes that on any machine/JDK/OS. -->
+					<annotationProcessorPaths>
+						<path>
+							<groupId>org.projectlombok</groupId>
+							<artifactId>lombok</artifactId>
+							<version>${lombok.version}</version>
+						</path>
+					</annotationProcessorPaths>
+				</configuration>
+			</plugin>
 			<plugin>
 				<groupId>org.springframework.boot</groupId>
 				<artifactId>spring-boot-maven-plugin</artifactId>
