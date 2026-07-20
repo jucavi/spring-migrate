@@ -105,6 +105,39 @@ public class DirectoryLogicalServiceImpl implements IDirectoryLogicalService {
 
 
     /**
+     * Creates a directory under a known logical parent, or returns the existing one if it
+     * already exists. Unlike {@link #createDirectory(String, String)}, resolution of an
+     * already-existing directory is done by {@code parentId} instead of comparing {@code pathBase}
+     * strings, so it keeps working after an ancestor directory has been renamed on disk (renaming
+     * a directory does not update the stored {@code pathBase} of its descendants).
+     *
+     * @param name directory name
+     * @param parentId logical id of the parent directory
+     * @param pathBase absolute physical path of the parent, required by the API to create new directories
+     * @return directory created or found, otherwise {@code null}
+     */
+    @Override
+    public DirectoryNodeDto createDirectory(String name, String parentId, String pathBase) throws IOException {
+
+        List<DirectoryNodeDto> request = new ArrayList<>();
+        request.add(DirectoryNodeDto.builder()
+                .active(true)
+                .name(name)
+                .pathBase(pathBase)
+                .build());
+
+        // Creates directories, null if an error occurred or directory already exists
+        DirectoryNodeDto result = createDirectories(request);
+
+        if (result == null) {
+            result = findDirectoryByParentId(name, parentId);
+        }
+
+        return result;
+    }
+
+
+    /**
      * Find directory by identifier
      *
      * @param id identifier
@@ -136,7 +169,7 @@ public class DirectoryLogicalServiceImpl implements IDirectoryLogicalService {
         DirectoryFilterNodeDto filter = new DirectoryFilterNodeDto();
         filter.setContent(content);
         filter.setPage(0);
-        filter.setSize(20);
+        filter.setSize(Integer.MAX_VALUE);
 
         return repository.findDirectoryByFilter(filter);
     }
@@ -161,7 +194,7 @@ public class DirectoryLogicalServiceImpl implements IDirectoryLogicalService {
         DirectoryFilterNodeDto filter = new DirectoryFilterNodeDto();
         filter.setContent(content);
         filter.setPage(0);
-        filter.setSize(20);
+        filter.setSize(Integer.MAX_VALUE);
 
         // find directory node
         List<DirectoryNodeDto> results = repository.findAllDirectoriesByFilter(filter);
@@ -229,6 +262,14 @@ public class DirectoryLogicalServiceImpl implements IDirectoryLogicalService {
     private DirectoryNodeDto createParentsAndRenameLeaf(DirectoryNodeDto directory) throws IOException {
 
         Path namePath = Paths.get(directory.getName());
+
+        if (directory.getParentDirectoryId() == null) {
+            log.error("El directorio '{}' (id={}) tiene nombre compuesto pero no tiene parentDirectoryId " +
+                    "asignado en el backend. No es posible normalizar su nombre; revise la integridad de los " +
+                    "datos remotos.", directory.getName(), directory.getId());
+            return directory;
+        }
+
         // create a parent
         DirectoryNodeDto rootParent = repository.findDirectoryById(directory.getParentDirectoryId());
 
@@ -294,7 +335,7 @@ public class DirectoryLogicalServiceImpl implements IDirectoryLogicalService {
         DirectoryFilterNodeDto filter = new DirectoryFilterNodeDto();
         filter.setContent(content);
         filter.setPage(0);
-        filter.setSize(100000);
+        filter.setSize(Integer.MAX_VALUE);
 
         List<DirectoryNodeDto> children = repository.findAllDirectoriesByFilter(filter);
 

@@ -14,5 +14,6 @@ public interface IDirectoryLogicalService {
     DirectoryNodeDto findDirectoryByBasePath(String name, String pathBase) throws IOException;
     DirectoryNodeDto findDirectoryById(String id) throws IOException;
     DirectoryNodeDto createDirectory(String name, String pathBase) throws IOException;
+    DirectoryNodeDto createDirectory(String name, String parentId, String pathBase) throws IOException;
 
 }

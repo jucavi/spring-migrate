@@ -58,7 +58,40 @@ public class MigratePhysicalDataService {
         // reduce complex names
         // Directories with uuid and complex names
         directoryLogicalService.normalizeDirectoriesNames();
-        traverseAndMigrate(directoryPath);
+
+        DirectoryNodeDto root = resolveRootDirectory(directoryPath);
+
+        if (root == null || root.getId() == null) {
+            log.error("No se pudo crear ni encontrar el directorio lógico raíz '{}' en la API. Se aborta " +
+                    "la migración.", directoryPath);
+            return;
+        }
+
+        traverseAndMigrate(directoryPath, root);
+    }
+
+    /**
+     * Resolves the logical directory that corresponds to the migration's root path. This is the
+     * only place still allowed to resolve a directory by {@code pathBase} instead of
+     * {@code parentDirectoryId}, since at this point no parent has been resolved yet. If it fails,
+     * the whole migration is aborted immediately instead of failing silently file by file.
+     *
+     * @param directoryPath root path being migrated
+     * @return root logical directory, or {@code null} if it could not be resolved
+     * @throws IOException if an I/O error occurred
+     */
+    private DirectoryNodeDto resolveRootDirectory(Path directoryPath) throws IOException {
+
+        String rootName = directoryPath.getFileName().toString();
+
+        if (isValidUUID(rootName)) {
+            return directoryLogicalService.findDirectoryById(rootName);
+        }
+
+        Path rootParent = directoryPath.getParent();
+        String rootPathBase = rootParent != null ? rootParent.toString() : Paths.get(System.getenv("SystemDrive")).toString();
+
+        return directoryLogicalService.createDirectory(rootName, rootPathBase);
     }
 
 
@@ -66,17 +99,18 @@ public class MigratePhysicalDataService {
      * Traverse directories and make migration. A failure processing one path (file or directory)
      * is logged and skipped so it doesn't abort the migration of its siblings.
      *
-     * @param directoryPath directory path
+     * @param directoryPath   directory path
+     * @param parentDirectory logical directory already resolved for {@code directoryPath}
      */
-    private void traverseAndMigrate(Path directoryPath) {
+    private void traverseAndMigrate(Path directoryPath, DirectoryNodeDto parentDirectory) {
 
         for (Path path : getPathList(directoryPath)) {
             try {
 
                 if (Files.isRegularFile(path)) {
-                    migrateFile(path);
+                    migrateFile(path, parentDirectory);
                 } else {
-                    migrateDirectory(path);
+                    migrateDirectory(path, parentDirectory);
                 }
 
             } catch (FileAlreadyExistsException ex) {
@@ -104,38 +138,17 @@ public class MigratePhysicalDataService {
      * matching logical file record by UUID, deduplicates the target name, updates the logical
      * record and finally moves the physical file to match.
      *
-     * @param path absolute path to a physical file
+     * @param path            absolute path to a physical file
+     * @param parentDirectory logical directory already resolved for {@code path}'s parent folder
      * @throws IOException if an I/O error occurred talking to the API or moving the file
      */
-    private void migrateFile(Path path) throws IOException {
+    private void migrateFile(Path path, DirectoryNodeDto parentDirectory) throws IOException {
 
         String physicalName = path.getFileName().toString();
 
-        // Files always have a parent (could be a UUID name)
-        Path directoryPathName = path.getParent().getFileName();
-
-        if (directoryPathName == null) {
-            log.error("El archivo '{}' está ubicado en la raíz del sistema de archivos y no tiene un " +
-                    "directorio padre del que derivar el nombre lógico. Muévalo dentro de una carpeta antes " +
-                    "de migrar. Se omite.", path);
-            return;
-        }
-
-        Path directoryPathBase;
-        try {
-            directoryPathBase = path.getParent().getParent();
-        } catch (NullPointerException ex) {
-            directoryPathBase = Paths.get(System.getenv("SystemDrive"));
-        }
-
-        // Create logical directory from physical directory
-        String dName = directoryPathName.toString();
-        String dPathBase = directoryPathBase.toString();
-        DirectoryNodeDto parent = directoryLogicalService.createDirectory(dName, dPathBase);
-
-        if (parent == null || parent.getId() == null) {
-            log.error("No se pudo crear ni encontrar el directorio lógico '{}' (ruta base '{}') en la API. " +
-                    "Se omite el archivo '{}'.", dName, dPathBase, path);
+        if (parentDirectory == null || parentDirectory.getId() == null) {
+            log.error("No se pudo crear ni encontrar el directorio lógico padre de '{}' en la API. " +
+                    "Se omite el archivo.", path);
             return;
         }
 
@@ -175,7 +188,7 @@ public class MigratePhysicalDataService {
 
         // Update properties
         dto.setName(filename);
-        dto.setParentDirectoryId(parent.getId());
+        dto.setParentDirectoryId(parentDirectory.getId());
 
         // update file(logical) with actual physicalName
         FileNodeDto updated = fileLogicalService.updateFile(dto);
@@ -191,20 +204,46 @@ public class MigratePhysicalDataService {
     }
 
     /**
-     * Migrates a single physical directory: if its name is a valid UUID it's renamed on disk to
-     * the matching logical name, then recurses into it.
+     * Migrates a single physical directory: resolves its matching logical directory (by id if its
+     * physical name is still a UUID, otherwise by {@code parentDirectoryId} under the already
+     * resolved parent), renames it on disk if needed, then recurses into it passing the resolved
+     * logical directory down so descendants never need to re-derive it from the physical path.
      *
-     * @param path absolute path to a physical directory
+     * @param path            absolute path to a physical directory
+     * @param parentDirectory logical directory already resolved for {@code path}'s parent folder
+     * @throws IOException if an I/O error occurred talking to the API
      */
-    private void migrateDirectory(Path path) {
+    private void migrateDirectory(Path path, DirectoryNodeDto parentDirectory) throws IOException {
 
         String physicalName = path.getFileName().toString();
+        DirectoryNodeDto resolved;
 
         if (isValidUUID(physicalName)) {
-            path = renamePhysicalDirectoryNamedWithUUID(path);
+            resolved = renamePhysicalDirectoryNamedWithUUID(path);
+
+            if (resolved == null) {
+                // Resolution or rename failed: skip this subtree entirely instead of recursing
+                // under the raw UUID name, which would create garbage logical directories named
+                // after the UUID.
+                return;
+            }
+
+            path = path.resolveSibling(resolved.getName());
+
+        } else {
+            // Directory already carries its logical name: resolve/create it by parentDirectoryId,
+            // never by pathBase, since renaming an ancestor does not update the stored pathBase of
+            // its descendants and would make that lookup silently fail.
+            resolved = directoryLogicalService.createDirectory(physicalName, parentDirectory.getId(), path.getParent().toString());
+
+            if (resolved == null || resolved.getId() == null) {
+                log.error("No se pudo crear ni encontrar el directorio lógico '{}' (parentDirectoryId='{}') " +
+                        "en la API. Se omite la migración de este subárbol.", physicalName, parentDirectory.getId());
+                return;
+            }
         }
 
-        traverseAndMigrate(path);
+        traverseAndMigrate(path, resolved);
     }
 
 
@@ -267,35 +306,33 @@ public class MigratePhysicalDataService {
     }
 
     /**
-     * Rename folder with UUID
+     * Resolves the logical directory matching a UUID-named physical directory (by id, which is
+     * unaffected by any ancestor rename), then renames the physical directory to that logical name.
      *
-     * @param path directory path
-     * @return directory name extracted from database, or the original path unchanged if it
-     * couldn't be resolved or renamed
+     * @param path directory path named with a UUID
+     * @return the resolved logical directory, or {@code null} if it couldn't be resolved or renamed
      */
-    private Path renamePhysicalDirectoryNamedWithUUID(@NotNull Path path) {
+    private DirectoryNodeDto renamePhysicalDirectoryNamedWithUUID(@NotNull Path path) {
         try {
             DirectoryNodeDto dto = directoryLogicalService.findDirectoryById(path.getFileName().toString());
 
-            if (dto != null) {
-                Path newName = path.resolveSibling(dto.getName());
-
-                // Update physical folder name
-                Files.move(path, newName);
-
-                return newName;
+            if (dto == null) {
+                log.warn("No se encontró un directorio lógico con id '{}' (ruta física: '{}'). Se omite la " +
+                        "migración de este subárbol; verifique que el directorio exista en el backend.",
+                        path.getFileName(), path);
+                return null;
             }
 
-            log.warn("No se encontró un directorio lógico con id '{}' (ruta física: '{}'). Se conserva el " +
-                    "nombre físico actual; verifique que el directorio exista en el backend.",
-                    path.getFileName(), path);
+            // Update physical folder name
+            Files.move(path, path.resolveSibling(dto.getName()));
+
+            return dto;
 
         } catch (IOException e) {
-            log.error("No se pudo renombrar el directorio físico '{}' a su nombre lógico. Detalle: {}",
-                    path, e.getMessage());
+            log.error("No se pudo renombrar el directorio físico '{}' a su nombre lógico. Se omite la " +
+                    "migración de este subárbol. Detalle: {}", path, e.getMessage());
+            return null;
         }
-
-        return path;
     }
 
 

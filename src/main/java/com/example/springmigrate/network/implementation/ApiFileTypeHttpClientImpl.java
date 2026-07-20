@@ -29,6 +29,9 @@ public class ApiFileTypeHttpClientImpl {
 
         log.info("#apiFindTypes: {}", response.code());
         if (!response.isSuccessful()) {
+            if (response.errorBody() != null) {
+                response.errorBody().close();
+            }
             return null;
         }
 

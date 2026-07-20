@@ -10,19 +10,19 @@ import java.util.List;
 
 public interface IFileHttpClient {
 
-    @GET("/files")
+    @GET("files")
     Call<List<FileNodeDto>> finFiles();
 
-    @POST("/files")
+    @POST("files")
     Call<FileNodeDto> createFile(@Body FileNodeDto dto);
 
-    @GET("/files/{id}")
+    @GET("files/{id}")
     Call<FileNodeDto> findFileById(@Path("id") String id);
 
-    @PUT("/files/{id}")
+    @PUT("files/{id}")
     Call<FileNodeDto> updateFile(@Body FileNodeDto dto, @Path("id") String id);
 
-    @DELETE("/files/{id}")
+    @DELETE("files/{id}")
     Call<ResponseBody> deleteFileById(@Path("id") String id);
 
 }

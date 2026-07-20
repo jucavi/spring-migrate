@@ -9,6 +9,6 @@ import java.util.List;
 
 public interface IFileTypeHttpClient {
 
-    @GET("/file-types")
+    @GET("file-types")
     Call<List<FileTypeNodeDto>> finFileTypes();
 }

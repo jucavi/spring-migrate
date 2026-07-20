@@ -11,27 +11,27 @@ import java.util.List;
 
 public interface IDirectoryHttpClient {
 
-    @GET("/directories")
+    @GET("directories")
     Call<List<DirectoryNodeDto>> finDirectories();
 
-    @POST("/directories/create-all/logical")
+    @POST("directories/create-all/logical")
     Call<List<DirectoryNodeDto>> createDirectoryHierarchicallyLogical(@Body List<DirectoryNodeDto> dtos);
 
-    @GET("/directories/{id}")
+    @GET("directories/{id}")
     Call<DirectoryNodeDto> findDirectoryById(@Path("id") String id);
 
-    @PUT("/directories/{id}")
+    @PUT("directories/{id}")
     Call<DirectoryNodeDto> updateDirectory(@Path("id") String id, @Body DirectoryNodeDto dto);
 
-    @POST("/directories/searchAll")
+    @POST("directories/searchAll")
     Call<PaginatedListDto<DirectoryNodeDto>> searchAllDirectoriesByFilter(@Body DirectoryFilterNodeDto dto);
 
-    @POST("/directories/searchOne")
+    @POST("directories/searchOne")
     Call<DirectoryNodeDto> searchDirectoryByFilter(@Body DirectoryFilterNodeDto dto);
 
-    @DELETE("/directories/{id}")
+    @DELETE("directories/{id}")
     Call<ResponseBody> deleteDirectoryById(@Path("id") String id);
 
-    @DELETE("/directories/{id}/purge")
+    @DELETE("directories/{id}/purge")
     Call<ResponseBody> deleteDirectoryHardById(@Path("id") String id);
 }

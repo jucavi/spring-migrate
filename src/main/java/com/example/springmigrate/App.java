@@ -8,6 +8,7 @@ import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 
 import java.net.ConnectException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Scanner;
@@ -34,6 +35,11 @@ public class App implements CommandLineRunner {
 		if (args.length > 0) {
 
 			Path rootDirectory = Paths.get(args[0]);
+
+			if (!Files.isDirectory(rootDirectory)) {
+				log.error("La ruta indicada '{}' no existe o no es un directorio. Abortando.", rootDirectory);
+				return;
+			}
 
 			userWarningMessage();
 

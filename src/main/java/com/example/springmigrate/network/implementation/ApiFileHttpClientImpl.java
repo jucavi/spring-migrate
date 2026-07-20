@@ -30,6 +30,7 @@ public class ApiFileHttpClientImpl {
 
         //log.info("#apiFindTypes: {}", response.code());
         if (!response.isSuccessful()) {
+            closeErrorBody(response);
             return null;
         }
 
@@ -43,6 +44,7 @@ public class ApiFileHttpClientImpl {
 
         //log.info("#apiCreateFile({}): {}", response.code(), dto);
         if (!response.isSuccessful()) {
+            closeErrorBody(response);
             return null;
         }
 
@@ -56,6 +58,7 @@ public class ApiFileHttpClientImpl {
 
         //log.info("#apiFindFileById({}): {}", response.code(), id);
         if (!response.isSuccessful()) {
+            closeErrorBody(response);
             return null;
         }
 
@@ -69,6 +72,7 @@ public class ApiFileHttpClientImpl {
 
         //log.info("#apiUpdateDirectory({}): {}", response.code(), dto);
         if (!response.isSuccessful()) {
+            closeErrorBody(response);
             return null;
         }
 
@@ -80,5 +84,19 @@ public class ApiFileHttpClientImpl {
         Call<ResponseBody> call = httpClient.deleteFileById(id);
         Response<ResponseBody> response = call.execute();
         //log.info("#apiDeleteFileById({}): {}", response.code(), id);
+        closeErrorBody(response);
+    }
+
+    /**
+     * Closes the error body of a Retrofit response, if present, releasing the underlying
+     * connection back to the OkHttp pool. Without this, every non-successful response leaks
+     * a connection.
+     *
+     * @param response Retrofit response
+     */
+    private static void closeErrorBody(Response<?> response) {
+        if (response.errorBody() != null) {
+            response.errorBody().close();
+        }
     }
 }
